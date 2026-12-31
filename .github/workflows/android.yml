@@ -1,0 +1,73 @@
+name: Kapış Android paketi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Capacitor ve AdMob
+        run: npm install --no-save --no-package-lock --no-audit --no-fund @capacitor/core@latest @capacitor/cli@latest @capacitor/android@latest @capacitor-community/admob@latest
+      - name: Android projesini üret
+        run: |
+          npx cap add android
+          npx cap sync android
+      - name: İnternet izni
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          if 'android.permission.INTERNET' not in s:
+              s = s.replace('<application ', '<uses-permission android:name="android.permission.INTERNET"/>\n  <application ', 1)
+          if 'android.permission.ACCESS_NETWORK_STATE' not in s:
+              s = s.replace('<application ', '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n  <application ', 1)
+          p.write_text(s)
+          PY
+      - name: Paketle
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path('android/app/build.gradle')
+          s = p.read_text()
+          if 'versionCode 1' not in s:
+              raise SystemExit('versionCode 1 beklenen yerde değil')
+          p.write_text(s.replace('versionCode 1', 'versionCode ' + os.environ['BUILD_NUMBER'], 1))
+          PY
+          ./android/gradlew -p android bundleRelease --no-daemon
+      - name: İmzala
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          STOREPASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          test -n "$STORE"
+          echo "$STORE" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          cp android/app/build/outputs/bundle/release/app-release.aab kapis.aab
+          jarsigner -sigalg SHA256withRSA -digestalg SHA-256 -keystore "$RUNNER_TEMP/upload.jks" -storepass "$STOREPASS" -keypass "${KEYPASS:-$STOREPASS}" kapis.aab "$ALIAS"
+          jarsigner -verify kapis.aab
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kapis-android
+          path: kapis.aab
+          if-no-files-found: error
